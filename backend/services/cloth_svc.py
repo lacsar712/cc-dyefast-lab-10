@@ -103,6 +103,29 @@ def page_bundle() -> dict[str, Any]:
     }
 
 
+def seal_side_lock(lot_no: str) -> dict[str, Any]:
+    """坯布旁锁：挡住对外读口吃进脏已封样；草稿在场不影响正式轨对外可读。"""
+    with connect() as conn:
+        cards = conn.execute(
+            "SELECT card_no, status FROM shade_card WHERE lot_no=? ORDER BY id DESC",
+            (lot_no,),
+        ).fetchall()
+        led = conn.execute(
+            "SELECT card_no FROM seal_ledger WHERE lot_no=? AND track='formal'", (lot_no,)
+        ).fetchall()
+        formal_nos = {str(r["card_no"]) for r in led}
+    dirty = [
+        str(r["card_no"])
+        for r in cards
+        if str(r["status"]) == "已封样" and str(r["card_no"]) not in formal_nos
+    ]
+    if dirty:
+        return {"locked": True, "reason": f"已封样卡 {dirty} 未入正式账册", "lot_no": lot_no}
+    if len(formal_nos) > 1:
+        return {"locked": True, "reason": "同一批号叠出多套正式封样账册", "lot_no": lot_no}
+    return {"locked": False, "reason": "", "lot_no": lot_no}
+
+
 def lot_snapshot(lot_no: str) -> dict[str, Any]:
     with connect() as conn:
         cloth = conn.execute("SELECT * FROM cloth_lot WHERE lot_no=? ORDER BY id DESC LIMIT 1", (lot_no,)).fetchone()

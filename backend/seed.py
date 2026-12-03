@@ -79,6 +79,12 @@ def seed_data() -> None:
             "INSERT INTO shade_card(card_no, lot_no, grade_no, status, note, actor, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
             ("SC-靛蓝07", "LOT-靛蓝07", "DG-01", "已封样", "seed", "seed", ts, ts),
         )
+        # 种子里的已封样卡必须同时落正式封样账册，否则视为脏卡。
+        conn.execute(
+            "INSERT INTO seal_ledger(card_no, lot_no, grade_no, track, draft_fingerprint,"
+            " sealed_at, actor, note) VALUES (?,?,?,?,?,?,?,?)",
+            ("SC-靛蓝07", "LOT-靛蓝07", "DG-01", "formal", "seed-fp", ts, "seed", "seed"),
+        )
         conn.execute(
             "INSERT INTO shade_card(card_no, lot_no, grade_no, status, note, actor, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
             ("SC-秋香03", "LOT-秋香03", "DG-02", "草稿色卡", "seed", "seed", ts, ts),

@@ -33,6 +33,51 @@ def latest_grade(lot_no: str):
 def latest_card(lot_no: str):
     return _one("SELECT * FROM shade_card WHERE lot_no=? ORDER BY id DESC LIMIT 1", (lot_no,))
 
+
+def external_sealed_cards(lot_no: str) -> list[dict[str, Any]]:
+    """对外读口：只回正式封样账册里、色卡态仍为已封样的卡；草稿与影子一律不读。"""
+    from services.card_svc import sealed_cards
+
+    return sealed_cards(lot_no)
+
+
+def external_card(lot_no: str) -> dict[str, Any] | None:
+    rows = external_sealed_cards(lot_no)
+    return rows[0] if rows else None
+
+
+def seal_ledger_row(card_no: str) -> dict[str, Any] | None:
+    with connect() as conn:
+        r = conn.execute("SELECT * FROM seal_ledger WHERE card_no=?", (card_no,)).fetchone()
+    return dict(r) if r else None
+
+
+def ledger_reality() -> dict[str, Any]:
+    """账实联剔：列出没有正式账册却标已封样的脏卡、以及账册与卡态不一致的行。"""
+    with connect() as conn:
+        cards = [dict(r) for r in conn.execute(
+            "SELECT card_no, lot_no, grade_no, status, note FROM shade_card ORDER BY id"
+        ).fetchall()]
+        ledgers = [dict(r) for r in conn.execute(
+            "SELECT card_no, lot_no, track FROM seal_ledger ORDER BY id"
+        ).fetchall()]
+    formal = {str(x["card_no"]) for x in ledgers if str(x.get("track")) == "formal"}
+    ledger_by_card = {str(x["card_no"]): x for x in ledgers}
+    dirty = [
+        c for c in cards
+        if str(c.get("status")) == "已封样" and str(c.get("card_no")) not in formal
+    ]
+    orphan = [
+        x for x in ledgers
+        if not any(str(c.get("card_no")) == str(x["card_no"]) and str(c.get("status")) == "已封样" for c in cards)
+    ]
+    return {
+        "sealed_without_ledger": dirty,
+        "ledger_without_sealed": orphan,
+        "formal_count": len(formal),
+        "dirty_count": len(dirty),
+    }
+
 def cloth_ready(lot_no: str) -> bool:
     c = latest_cloth(lot_no)
     return bool(c and c.get("status") == "已点收")
@@ -164,7 +209,10 @@ def self_check() -> dict[str, Any]:
 
 
 def stage_matrix(lot_no: str) -> list[dict[str, Any]]:
-    """八工序可读矩阵，供色卡页与验收脚本对照。"""
+    """八工序可读矩阵，供色卡页与验收脚本对照。色卡段只认正式封样账册。"""
+    from services.cloth_svc import seal_side_lock
+
+    lock = seal_side_lock(lot_no)
     rows = [
         ("坯布入厂", latest_cloth(lot_no), "已点收"),
         ("染液配方", latest_recipe(lot_no), "定方"),
@@ -173,17 +221,21 @@ def stage_matrix(lot_no: str) -> list[dict[str, Any]]:
         ("摩擦牢度", latest_rub(lot_no), "达标"),
         ("日晒牢度", latest_light(lot_no), "达标"),
         ("色差判级", latest_grade(lot_no), "已判"),
-        ("出厂色卡", latest_card(lot_no), "已封样"),
+        ("出厂色卡", external_card(lot_no), "已封样"),
     ]
     out: list[dict[str, Any]] = []
     for name, row, expect in rows:
         st = str((row or {}).get("status") or "缺失")
+        ok = bool(row) and (st == expect or (name == "色差判级" and st == "已判" and (row or {}).get("rank") in ("A级", "B级")))
+        if name == "出厂色卡" and lock.get("locked"):
+            ok = False
         out.append({
             "stage": name,
             "status": st,
             "expect": expect,
-            "ok": bool(row) and (st == expect or (name == "色差判级" and st == "已判" and (row or {}).get("rank") in ("A级", "B级"))),
+            "ok": ok,
             "present": bool(row),
+            "note": lock.get("reason", "") if name == "出厂色卡" and lock.get("locked") else "",
         })
     return out
 
@@ -271,6 +323,8 @@ def triage_queue(limit: int = 20) -> list[dict[str, Any]]:
 
 
 def dye_report(lot_no: str) -> dict[str, Any]:
+    from services.grade_svc import card_cross_read
+
     return {
         "lot_no": lot_no,
         "stages": stage_matrix(lot_no),
@@ -278,6 +332,8 @@ def dye_report(lot_no: str) -> dict[str, Any]:
         "pad_gate": pad_gate_for_fastness(lot_no),
         "recipe_gate": recipe_gate_for_pad(lot_no),
         "grade_gate": grade_gate_for_card(lot_no),
+        "card_cross": card_cross_read(lot_no),
+        "external_sealed": external_sealed_cards(lot_no),
         "seal": can_seal_card(lot_no),
         "snapshot": snapshot(lot_no),
     }

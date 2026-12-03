@@ -106,6 +106,29 @@ def page_bundle() -> dict[str, Any]:
     }
 
 
+def card_cross_read(lot_no: str) -> dict[str, Any]:
+    """判级详情对读色卡表：详情如实回显卡态，是否对外只认正式封样账册。"""
+    from services.card_svc import sealed_cards
+
+    with connect() as conn:
+        card = conn.execute(
+            "SELECT * FROM shade_card WHERE lot_no=? ORDER BY id DESC LIMIT 1", (lot_no,)
+        ).fetchone()
+        ledger = conn.execute(
+            "SELECT * FROM seal_ledger WHERE lot_no=? AND track='formal'", (lot_no,)
+        ).fetchone()
+    card_row = dict(card) if card else None
+    formal = sealed_cards(lot_no, 1)
+    return {
+        "lot_no": lot_no,
+        "card": card_row,
+        "card_status": (card_row or {}).get("status"),
+        "formal_card_no": formal[0]["card_no"] if formal else None,
+        "sealed": bool(formal),
+        "ledger": dict(ledger) if ledger else None,
+    }
+
+
 def lot_snapshot(lot_no: str) -> dict[str, Any]:
     with connect() as conn:
         cloth = conn.execute("SELECT * FROM cloth_lot WHERE lot_no=? ORDER BY id DESC LIMIT 1", (lot_no,)).fetchone()

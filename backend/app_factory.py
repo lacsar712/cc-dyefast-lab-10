@@ -79,7 +79,7 @@ def _user(req: falcon.Request, resp: falcon.Response) -> dict[str, Any]:
     if not u:
         _json(resp, {"detail": "未登录"}, 401)
         resp.complete = True
-        raise falcon.HTTPStatus(falcon.HTTP_401, description="未登录")
+        raise falcon.HTTPStatus(falcon.HTTP_401)
     return u
 
 
@@ -88,7 +88,7 @@ def _write_user(req: falcon.Request, resp: falcon.Response) -> dict[str, Any]:
     if not can_write(u.get("role", "")):
         _json(resp, {"detail": "观察员只读"}, 403)
         resp.complete = True
-        raise falcon.HTTPStatus(falcon.HTTP_403, description="观察员只读")
+        raise falcon.HTTPStatus(falcon.HTTP_403)
     return u
 
 
@@ -139,7 +139,35 @@ class CrossResource:
             "notes": cloth_svc.lot_snapshot(lot_no),
             "snapshot": dye_gate.snapshot(lot_no),
             "seal": dye_gate.can_seal_card(lot_no),
+            "external_card": dye_gate.external_card(lot_no),
+            "card_lock": cloth_svc.seal_side_lock(lot_no),
         })
+
+
+class SealResource:
+    """正式封样验核口：草稿色卡→已封样；拒因留在排样条。"""
+
+    def on_post(self, req: falcon.Request, resp: falcon.Response, item_id: str) -> None:
+        u = _write_user(req, resp)
+        try:
+            item = card_svc.seal_card(int(item_id), u["username"])
+        except ValueError as exc:
+            _json(resp, {"detail": str(exc), "rejects": card_svc.recent_rejects(limit=5)}, 400)
+            return
+        _json(resp, {"ok": True, "item": item, "sealed": dye_gate.external_sealed_cards(item["lot_no"])})
+
+
+class SealRejectResource:
+    def on_get(self, req: falcon.Request, resp: falcon.Response) -> None:
+        _user(req, resp)
+        lot_no = req.get_param("lot_no")
+        _json(resp, {"items": card_svc.recent_rejects(lot_no, 20)})
+
+
+class LedgerRealityResource:
+    def on_get(self, req: falcon.Request, resp: falcon.Response) -> None:
+        _user(req, resp)
+        _json(resp, dye_gate.ledger_reality())
 
 
 class OverviewResource:
@@ -251,6 +279,9 @@ def create_app() -> falcon.App:
     app.add_route("/api/dye/report/{lot_no}", ReportResource())
     app.add_route("/api/policy", PolicyResource())
     app.add_route("/api/health", HealthResource())
+    app.add_route("/api/cards/{item_id}/seal", SealResource())
+    app.add_route("/api/cards/seal-rejects", SealRejectResource())
+    app.add_route("/api/cards/ledger-reality", LedgerRealityResource())
     for name, svc in RESOURCES.items():
         crud = CrudResource(svc, name)
         app.add_route(f"/api/{name}", crud)

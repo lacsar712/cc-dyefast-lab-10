@@ -74,16 +74,23 @@ window.DF = {
       return null;
     }
   },
-  renderTable(host, items, keys) {
+  renderTable(host, items, keys, rowActions) {
     if (!host) return;
     if (!items?.length) { host.innerHTML = "<p class='muted'>暂无数据</p>"; return; }
     const ks = keys?.length ? keys : Object.keys(items[0]);
-    const head = ks.map((k) => `<th>${this.esc(this.LABELS[k]||k)}</th>`).join("");
-    const body = items.map((row) => `<tr>${ks.map((k) => {
-      const v = row[k];
-      if (k === "status" || k === "rank") return `<td><span class="${this.STATUS_CLASS[v]||""}">${this.esc(v)}</span></td>`;
-      return `<td>${this.esc(v)}</td>`;
-    }).join("")}</tr>`).join("");
+    const head = ks.map((k) => `<th>${this.esc(this.LABELS[k]||k)}</th>`).join("") +
+      (rowActions ? "<th>操作</th>" : "");
+    const body = items.map((row) => {
+      const cells = ks.map((k) => {
+        const v = row[k];
+        if (k === "status" || k === "rank") return `<td><span class="${this.STATUS_CLASS[v]||""}">${this.esc(v)}</span></td>`;
+        return `<td>${this.esc(v)}</td>`;
+      }).join("");
+      const act = rowActions
+        ? `<td>${rowActions.map((a) => `<button type="button" class="row-act" data-act="${this.esc(a.key)}" data-id="${this.esc(row.id)}">${this.esc(a.label)}</button>`).join("")}</td>`
+        : "";
+      return `<tr>${cells}${act}</tr>`;
+    }).join("");
     host.innerHTML = `<table class="data"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
   },
   statusTone(st) {
@@ -116,7 +123,7 @@ window.DF = {
       const refresh = async () => {
         try {
           const data = await this.api("GET", cfg.apiBase);
-          this.renderTable(document.getElementById("data-table"), data.items || [], cfg.preferredKeys);
+          this.renderTable(document.getElementById("data-table"), data.items || [], cfg.preferredKeys, cfg.rowActions);
           const box = document.getElementById("summary-box");
           if (box) box.textContent = JSON.stringify({ summary: data.summary, page: data.page }, null, 2);
           await this.loadTriageHint("triage-hint");
@@ -145,7 +152,18 @@ window.DF = {
           await refresh();
         } catch (ex) { this.flash(String(ex.message || ex), true); }
       });
+      document.getElementById("data-table")?.addEventListener("click", async (e) => {
+        const btn = e.target.closest("[data-act]");
+        if (!btn || !cfg.rowActions) return;
+        const act = cfg.rowActions.find((a) => a.key === btn.dataset.act);
+        if (!act) return;
+        try {
+          const out = await act.run(Number(btn.dataset.id), refresh);
+          if (out) this.flash(out, false);
+        } catch (ex) { this.flash(String(ex.message || ex), true); }
+      });
       await refresh();
+      if (typeof cfg.after === "function") await cfg.after(refresh);
     };
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", run);
     else run();

@@ -19,7 +19,10 @@ def read_session(req) -> dict[str, Any]:
         return {}
 
 def set_cookie(resp, data: dict[str, Any]) -> None:
-    resp.set_cookie(COOKIE, _ser.dumps(data), path="/", http_only=True, same_site="Lax")
+    # 本台默认跑明文 HTTP（127.0.0.1:13400），falcon 默认 secure=True 会让浏览器拒发会话。
+    resp.set_cookie(
+        COOKIE, _ser.dumps(data), path="/", http_only=True, same_site="Lax", secure=False
+    )
 
 def clear_cookie(resp) -> None:
     resp.unset_cookie(COOKIE, path="/")

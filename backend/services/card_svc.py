@@ -2,9 +2,55 @@
 """色牢度染厂台 · 出厂色卡（纺织印染主链，非冷链/坞检/矿样同骨）。"""
 from __future__ import annotations
 
+import hashlib
+import sqlite3
 from typing import Any
 
 from db import audit, connect, now_iso
+
+DRAFT = "草稿色卡"
+SEALED = "已封样"
+VOID = "作废"
+
+
+def _fingerprint(item: dict[str, Any]) -> str:
+    raw = "|".join(str(item.get(k) or "") for k in ("card_no", "lot_no", "grade_no", "created_at"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def ledger_row(card_no: str) -> dict[str, Any] | None:
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM seal_ledger WHERE card_no=?", (card_no,)).fetchone()
+    return dict(row) if row else None
+
+
+def sealed_cards(lot_no: str | None = None, limit: int = 500) -> list[dict[str, Any]]:
+    """对外现行读口：只认写进正式封样账册、且色卡态仍为已封样的卡。"""
+    sql = (
+        "SELECT c.* FROM shade_card c JOIN seal_ledger l ON l.card_no = c.card_no "
+        "WHERE c.status=? AND l.track='formal'"
+    )
+    args: list[Any] = [SEALED]
+    if lot_no:
+        sql += " AND c.lot_no=?"
+        args.append(lot_no)
+    sql += " ORDER BY c.id DESC LIMIT ?"
+    args.append(limit)
+    with connect() as conn:
+        rows = conn.execute(sql, tuple(args)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def official_card(lot_no: str) -> dict[str, Any] | None:
+    rows = sealed_cards(lot_no, 1)
+    return rows[0] if rows else None
+
+
+def _reject(conn: sqlite3.Connection, card_no: str, lot_no: str, reason: str, actor: str) -> None:
+    conn.execute(
+        "INSERT INTO seal_reject(card_no, lot_no, reason, actor, created_at) VALUES (?,?,?,?,?)",
+        (card_no, lot_no, reason, actor, now_iso()),
+    )
 
 
 def list_items(limit: int = 200) -> list[dict[str, Any]]:
@@ -32,6 +78,10 @@ def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
         raise ValueError("grade_no不能为空")
     if data.get("status") in (None, ""):
         raise ValueError("status不能为空")
+    if data.get("status") == SEALED:
+        raise ValueError(
+            "色卡新建不得直接写「已封样」；对外封样须走封样验核口 card_svc.seal_card"
+        )
 
 
     data["created_at"] = now_iso()
@@ -63,6 +113,16 @@ def update_status(item_id: int, status: str, actor: str) -> dict[str, Any]:
     old = get_item(item_id)
     if not old:
         raise ValueError("记录不存在")
+    card_no = str(old.get("card_no") or "")
+    if status == SEALED:
+        with connect() as conn:
+            _reject(conn, card_no, str(old.get("lot_no") or ""), "草稿色卡不得冒充已封样（状态写入口）", actor)
+            conn.commit()
+        raise ValueError(
+            "草稿色卡不得冒充已封样：封样须走封样验核口（card_svc.seal_card），状态写入口不受理"
+        )
+    if str(old.get("status")) == SEALED and status == DRAFT:
+        raise ValueError("已封样键不得回刷成草稿；账册已烙，回刷一律拒")
     with connect() as conn:
         conn.execute(
             "UPDATE shade_card SET status=?, updated_at=? WHERE id=?",
@@ -70,6 +130,93 @@ def update_status(item_id: int, status: str, actor: str) -> dict[str, Any]:
         )
         conn.commit()
     audit("shade_card", item_id, "status", transition_note("shade_card", str(old.get("status")), status), actor)
+    item = get_item(item_id)
+    if not item:
+        raise ValueError("记录不存在")
+    return item
+
+
+def recent_rejects(lot_no: str | None = None, limit: int = 20) -> list[dict[str, Any]]:
+    """排样条拒因：草稿偷抬封样被拒的最近记录。"""
+    sql = "SELECT * FROM seal_reject"
+    args: list[Any] = []
+    if lot_no:
+        sql += " WHERE lot_no=?"
+        args.append(lot_no)
+    sql += " ORDER BY id DESC LIMIT ?"
+    args.append(limit)
+    with connect() as conn:
+        rows = conn.execute(sql, tuple(args)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def seal_card(item_id: int, actor: str) -> dict[str, Any]:
+    """正式封样验核口：草稿→已封样，并原子写入封样账册。同一色卡号只容一轨。"""
+    from services.dye_gate import can_seal_card
+    from services.policy import transition_note
+
+    old = get_item(item_id)
+    if not old:
+        raise ValueError("记录不存在")
+    card_no = str(old.get("card_no") or "")
+    lot_no = str(old.get("lot_no") or "")
+    if str(old.get("status")) != DRAFT:
+        raise ValueError(f"只有草稿色卡可抬封样，当前为「{old.get('status')}」")
+
+    gate = can_seal_card(lot_no)
+    if not gate.get("ok"):
+        reason = "染程未齐套：" + "；".join(gate.get("blockers") or [])
+        with connect() as conn:
+            _reject(conn, card_no, lot_no, reason, actor)
+        raise ValueError(reason)
+
+    now = now_iso()
+    fingerprint = _fingerprint(old)
+    try:
+        with connect() as conn:
+            # BEGIN IMMEDIATE 串行化争用：另一席已抬走时会等锁，读到非草稿即拒。
+            conn.execute("BEGIN IMMEDIATE")
+            cur = conn.execute(
+                "SELECT status FROM shade_card WHERE id=?", (item_id,)
+            ).fetchone()
+            if not cur or str(cur["status"]) != DRAFT:
+                _reject(
+                    conn,
+                    card_no,
+                    lot_no,
+                    "色卡已被抬走或非草稿，拒绝并立第二套现行读口",
+                    actor,
+                )
+                conn.execute("COMMIT")
+                raise ValueError("色卡已被抬走或非草稿，拒绝并立第二套现行读口")
+            if conn.execute(
+                "SELECT 1 FROM seal_ledger WHERE card_no=?", (card_no,)
+            ).fetchone():
+                _reject(conn, card_no, lot_no, "该色卡号已存在封样账册，禁止并立第二套", actor)
+                conn.execute("COMMIT")
+                raise ValueError("该色卡号已存在封样账册，禁止并立第二套")
+            conn.execute(
+                "UPDATE shade_card SET status=?, note=?, updated_at=? WHERE id=?",
+                (SEALED, f"封样指纹 {fingerprint}", now, item_id),
+            )
+            conn.execute(
+                "INSERT INTO seal_ledger(card_no, lot_no, grade_no, track, draft_fingerprint,"
+                " sealed_at, actor, note) VALUES (?,?,?,?,?,?,?,?)",
+                (card_no, lot_no, str(old.get("grade_no") or ""), "formal", fingerprint, now, actor, "正式封样"),
+            )
+            conn.execute("COMMIT")
+    except sqlite3.OperationalError as exc:
+        if "locked" in str(exc).lower() or "busy" in str(exc).lower():
+            with connect() as conn:
+                _reject(conn, card_no, lot_no, "封样写口争用超时，拒绝并立两套", actor)
+            raise ValueError("封样写口争用超时，拒绝并立两套") from exc
+        raise
+    except sqlite3.IntegrityError as exc:
+        with connect() as conn:
+            _reject(conn, card_no, lot_no, "封样账册唯一约束冲突", actor)
+        raise ValueError("该色卡号已有现行封样，禁止并立两套") from exc
+
+    audit("shade_card", item_id, "seal", transition_note("shade_card", DRAFT, SEALED), actor)
     item = get_item(item_id)
     if not item:
         raise ValueError("记录不存在")
@@ -99,7 +246,8 @@ def page_bundle() -> dict[str, Any]:
         "title": "出厂色卡",
         "table": "shade_card",
         "summary": summarize(),
-        "note": "出厂色卡写口只服务本工序；下游可读须走 dye_gate 联读。",
+        "sealed_resources": ["seal_ledger"],
+        "note": "出厂色卡写口只服务本工序；草稿色卡不得冒充已封样，对外只认正式封样账册。",
     }
 
 

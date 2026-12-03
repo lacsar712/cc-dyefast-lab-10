@@ -11,7 +11,7 @@
   <main class="loom-main">
     <header class="loom-head">
       <h1>出厂色卡</h1>
-      <p class="muted">草稿色卡可改；已封样才对外可读</p>
+      <p class="muted">草稿色卡可改；仅正式封样账册里的已封样才对外可读</p>
       <p id="session-banner" class="muted">加载会话…</p>
     </header>
     <div id="flash-bar" class="flash hidden"></div>
@@ -25,10 +25,14 @@
         <label>色卡号<input name="card_no" type="text" required /></label>
         <label>坯布批号<input name="lot_no" type="text" required /></label>
         <label>判级号<input name="grade_no" type="text" required /></label>
-        <label>状态<input name="status" type="text" required /></label>
+        <label>状态<input name="status" type="text" value="草稿色卡" readonly /></label>
         <label>备注<input name="note" type="text" /></label>
         <button type="submit" data-write-only>提交写入</button>
       </form>
+    </section>
+    <section class="card">
+      <h2>排样条 · 封样拒因（只读）</h2>
+      <div id="seal-rejects" class="muted">加载中…</div>
     </section>
     <section class="card">
       <h2>工序汇总</h2>

@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 from pathlib import Path
 import sys
+import pytest
 BACKEND = Path(__file__).resolve().parents[1] / "backend"
 sys.path.insert(0, str(BACKEND))
 
@@ -43,6 +44,8 @@ def test_policy_card_status(tmp_path, monkeypatch):
         {"card_no": "SC-TEST-9", "lot_no": "LOT-靛蓝07", "grade_no": "DG-01", "status": "草稿色卡"},
         "tester",
     )
-    assert card_svc.update_status(item["id"], "已封样", "tester")["status"] == "已封样"
+    with pytest.raises(ValueError):
+        card_svc.update_status(item["id"], "已封样", "tester")
+    assert card_svc.seal_card(item["id"], "tester")["status"] == "已封样"
     health = health_snapshot()
     assert health["counts"]["cloth_lot"] >= 1
